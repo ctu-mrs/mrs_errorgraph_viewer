@@ -1,24 +1,23 @@
 /* includes //{ */
 
 #include <fstream>
+#include <sstream>
 
-/* each ros package must have these */
-#include <ros/ros.h>
-#include <nodelet/nodelet.h>
-
-#include <Eigen/Dense>
+#include <rclcpp/rclcpp.hpp>
 
 #include <opencv2/core/core.hpp>
-#include <opencv2/highgui/highgui.hpp>    
+#include <opencv2/highgui/highgui.hpp>
 #include <opencv2/imgproc.hpp>
 
 #include <graphviz/gvc.h>
 
+#include <mrs_lib/node.h>
 #include <mrs_lib/param_loader.h>
-#include <mrs_lib/mutex.h>
-#include <mrs_lib/subscribe_handler.h>
+#include <mrs_lib/subscriber_handler.h>
 
-#include <mrs_errorgraph/errorgraph.h>
+#include <mrs_lib/errorgraph/errorgraph.h>
+
+#include <mrs_msgs/msg/errorgraph_element.hpp>
 
 //}
 
@@ -27,19 +26,19 @@ namespace mrs_errorgraph_viewer
 
   /* class ErrorgraphViewer //{ */
 
-  class ErrorgraphViewer : public nodelet::Nodelet
+  class ErrorgraphViewer : public mrs_lib::Node
   {
   private:
-    using errorgraph_element_msg_t = mrs_errorgraph::errorgraph_element_msg_t;
+    using errorgraph_element_msg_t = mrs_msgs::msg::ErrorgraphElement;
 
   public:
-    virtual void onInit();
+    ErrorgraphViewer();
 
   private:
-    ros::NodeHandle nh_;
+    rclcpp::Node::SharedPtr node_;
 
     std::mutex errorgraph_mtx_;
-    mrs_errorgraph::Errorgraph errorgraph_;
+    mrs_lib::errorgraph::Errorgraph errorgraph_;
 
     double image_scale_ = 1.0;
 
@@ -51,18 +50,16 @@ namespace mrs_errorgraph_viewer
         gvFreeContext(p);
       }
     };
-    std::unique_ptr<GVC_t, GVC_deleter_t> graphviz_context_; 
+    std::unique_ptr<GVC_t, GVC_deleter_t> graphviz_context_;
 
     // | ---------------------- ROS subscribers --------------------- |
 
-    std::shared_ptr<mrs_lib::TimeoutManager> tim_mgr_;
-
-    mrs_lib::SubscribeHandler<errorgraph_element_msg_t> sh_errorgraph_error_msg_;
+    mrs_lib::SubscriberHandler<errorgraph_element_msg_t> sh_errorgraph_;
 
     // | ----------------------- main timer ----------------------- |
 
-    ros::Timer timer_main_;
-    void timerMain(const ros::TimerEvent& event)
+    rclcpp::TimerBase::SharedPtr timer_main_;
+    void timerMain()
     {
       std::scoped_lock lck(errorgraph_mtx_);
 
@@ -71,70 +68,58 @@ namespace mrs_errorgraph_viewer
       errorgraph_.write_dot(ss);
       const std::string graph_dot = ss.str();
       // load the errorgraph to Graphviz from the string
-      graph_t *g = agmemread(graph_dot.c_str());
+      graph_t* g = agmemread(graph_dot.c_str());
 
       // use Graphviz to generate a PNG image of the graph
       gvLayout(graphviz_context_.get(), g, "dot");
-      char *raw_png_data;
+      char* raw_png_data;
       unsigned int raw_png_data_len;
       gvRenderData(graphviz_context_.get(), g, "png", &raw_png_data, &raw_png_data_len);
       gvFreeLayout(graphviz_context_.get(), g);
       agclose(g);
 
-      // copy the PNG data from a C-style array to a std::vector and free the C array TODO: avoid the copy here somehow
-      std::vector<char> vec_png_data;
-      vec_png_data.insert(std::end(vec_png_data), raw_png_data, raw_png_data + raw_png_data_len);
+      // wrap the raw PNG data without copying and decode it
+      const cv::Mat raw_data(1, raw_png_data_len, CV_8UC1, raw_png_data);
+      cv::Mat image = cv::imdecode(raw_data, cv::ImreadModes::IMREAD_COLOR);
       gvFreeRenderData(raw_png_data);
-
-      // display the image using OpenCV!
-      cv::Mat image = cv::imdecode(std::move(vec_png_data), cv::ImreadModes::IMREAD_COLOR);
       cv::resize(image, image, {}, image_scale_, image_scale_, cv::INTER_LINEAR);
       cv::imshow("Errorgraph visualization", image);
       const int key = cv::waitKey(10);
       switch (key)
       {
-        case '+': image_scale_ *= 1.2; break;
-        case '-': image_scale_ /= 1.2; break;
-        case '=': image_scale_ = 1.0; break;
-        default: break;
+        case '+':
+          image_scale_ *= 1.2;
+          break;
+        case '-':
+          image_scale_ /= 1.2;
+          break;
+        case '=':
+          image_scale_ = 1.0;
+          break;
+        default:
+          break;
       }
       image_scale_ = std::clamp(image_scale_, 1e-1, 1e1);
     }
 
     // | ----------------- error message callback ----------------- |
-    void cbkElement(const errorgraph_element_msg_t::ConstPtr element_msg)
+    void cbkElement(const errorgraph_element_msg_t::ConstSharedPtr element_msg)
     {
       std::scoped_lock lck(errorgraph_mtx_);
       errorgraph_.add_element_from_msg(*element_msg);
     }
 
-    // | ------------------ Additional functions ------------------ |
-
   };
   //}
 
-  /* onInit() //{ */
+  /* ErrorgraphViewer() //{ */
 
-  void ErrorgraphViewer::onInit()
+  ErrorgraphViewer::ErrorgraphViewer()
+      : mrs_lib::Node("errorgraph_viewer"), node_(this_node_ptr()), errorgraph_(node_->get_clock())
   {
 
-    /* obtain node handle */
-    nh_ = nodelet::Nodelet::getMTPrivateNodeHandle();
-
-    /* waits for the ROS to publish clock */
-    ros::Time::waitForValid();
-
     /* load parameters */
-    mrs_lib::ParamLoader param_loader(nh_, "ErrorgraphViewer");
-
-    std::string custom_config_path;
-
-    param_loader.loadParam("custom_config", custom_config_path);
-
-    if (custom_config_path != "")
-    {
-      param_loader.addYamlFile(custom_config_path);
-    }
+    mrs_lib::ParamLoader param_loader(node_, "ErrorgraphViewer");
 
     param_loader.addYamlFileFromParam("config");
 
@@ -142,41 +127,43 @@ namespace mrs_errorgraph_viewer
 
     if (!param_loader.loadedSuccessfully())
     {
-      ROS_ERROR("[ErrorgraphViewer]: Could not load all parameters!");
-      ros::shutdown();
+      RCLCPP_ERROR(node_->get_logger(), "[ErrorgraphViewer]: Could not load all parameters!");
+      rclcpp::shutdown();
+      return;
     }
 
     graphviz_context_ = std::unique_ptr<GVC_t, GVC_deleter_t>(gvContext());
 
     // | ----------------------- subscribers ---------------------- |
 
-    tim_mgr_ = std::make_shared<mrs_lib::TimeoutManager>(nh_, ros::Rate(1.0));
-    mrs_lib::SubscribeHandlerOptions shopts;
-    shopts.nh = nh_;
+    mrs_lib::SubscriberHandlerOptions shopts(node_);
     shopts.node_name = "ErrorgraphViewer";
-    shopts.no_message_timeout = ros::Duration(5.0);
-    shopts.timeout_manager = tim_mgr_;
     shopts.threadsafe = true;
     shopts.autostart = true;
-    shopts.queue_size = 10;
-    shopts.transport_hints = ros::TransportHints().unreliable();
 
-    // | --------------------- Main subscriber -------------------- |
-    sh_errorgraph_error_msg_ = mrs_lib::SubscribeHandler<errorgraph_element_msg_t>(shopts, "in/errors", &ErrorgraphViewer::cbkElement, this);
+    sh_errorgraph_ = mrs_lib::SubscriberHandler<errorgraph_element_msg_t>(shopts, "~/in/errors",
+        &ErrorgraphViewer::cbkElement, this);
 
     // | ------------------------- timers ------------------------- |
 
-    timer_main_ = nh_.createTimer(ros::Rate(main_timer_rate), &ErrorgraphViewer::timerMain, this);
+    const auto timer_period = std::chrono::duration<double>(1.0 / main_timer_rate);
+    timer_main_ = node_->create_wall_timer(timer_period, std::bind(&ErrorgraphViewer::timerMain, this));
 
     // | --------------------- finish the init -------------------- |
 
-    ROS_INFO("[ErrorgraphViewer]: initialized");
-    ROS_INFO("[ErrorgraphViewer]: --------------------");
+    RCLCPP_INFO(node_->get_logger(), "[ErrorgraphViewer]: initialized");
+    RCLCPP_INFO(node_->get_logger(), "[ErrorgraphViewer]: --------------------");
   }
 
   //}
 
-}  // namespace mrs_errorgraph
+} // namespace mrs_errorgraph_viewer
 
-#include <pluginlib/class_list_macros.h>
-PLUGINLIB_EXPORT_CLASS(mrs_errorgraph_viewer::ErrorgraphViewer, nodelet::Nodelet);
+int main(int argc, char* argv[])
+{
+  rclcpp::init(argc, argv);
+  auto viewer = std::make_shared<mrs_errorgraph_viewer::ErrorgraphViewer>();
+  rclcpp::spin(viewer->get_node_base_interface());
+  rclcpp::shutdown();
+  return 0;
+}
