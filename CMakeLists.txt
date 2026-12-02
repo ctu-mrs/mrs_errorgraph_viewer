@@ -14,16 +14,9 @@ find_package(mrs_msgs REQUIRED)
 find_package(mrs_lib REQUIRED)
 find_package(OpenCV REQUIRED)
 
-set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/")
-find_package(Graphviz REQUIRED)
-
 ## Executable
 add_executable(errorgraph_viewer
   src/errorgraph_viewer.cpp
-)
-
-target_include_directories(errorgraph_viewer PRIVATE
-  ${GRAPHVIZ_INCLUDE_DIRS}
 )
 
 target_link_libraries(errorgraph_viewer
@@ -31,10 +24,6 @@ target_link_libraries(errorgraph_viewer
   mrs_lib::mrs_lib
   ${mrs_msgs_TARGETS}
   ${OpenCV_LIBRARIES}
-  ${GRAPHVIZ_CDT_LIBRARY}
-  ${GRAPHVIZ_GVC_LIBRARY}
-  ${GRAPHVIZ_CGRAPH_LIBRARY}
-  ${GRAPHVIZ_PATHPLAN_LIBRARY}
 )
 
 ## Install

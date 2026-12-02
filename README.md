@@ -8,7 +8,7 @@ rosdep install --from-paths . --ignore-src -y
 
 Or manually:
 ```bash
-sudo apt install libgraphviz-dev libopencv-dev
+sudo apt install graphviz libopencv-dev
 ```
 
 ### How to run

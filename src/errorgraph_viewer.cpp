@@ -1,15 +1,19 @@
 /* includes //{ */
 
+#include <cstdio>
+#include <cstdlib>
 #include <fstream>
+#include <optional>
 #include <sstream>
+#include <vector>
+
+#include <unistd.h>
 
 #include <rclcpp/rclcpp.hpp>
 
 #include <opencv2/core/core.hpp>
 #include <opencv2/highgui/highgui.hpp>
 #include <opencv2/imgproc.hpp>
-
-#include <graphviz/gvc.h>
 
 #include <mrs_lib/node.h>
 #include <mrs_lib/param_loader.h>
@@ -33,6 +37,7 @@ private:
 
 public:
   ErrorgraphViewer();
+  ~ErrorgraphViewer();
 
 private:
   rclcpp::Node::SharedPtr node_;
@@ -45,14 +50,30 @@ private:
 
   double image_scale_ = 1.0;
 
-  // mini-helper struct to properly release the Graphviz context
-  struct GVC_deleter_t
-  {
-    void operator()(GVC_t *p) {
-      gvFreeContext(p);
+  std::string dot_file_; // temporary file for the dot program
+
+  // Lays out the graph with the dot program. It runs in a new process every time: the layout of the Graphviz library is not deterministic
+  // within one process (e.g. the order of the clusters changes from call to call).
+  std::optional<cv::Mat> renderDot(const std::string &graph_dot) {
+    std::ofstream(dot_file_) << graph_dot;
+    FILE *pipe = popen(("dot -Tpng " + dot_file_).c_str(), "r");
+    if (pipe == nullptr) {
+      return std::nullopt;
     }
-  };
-  std::unique_ptr<GVC_t, GVC_deleter_t> graphviz_context_;
+    std::vector<uchar> png;
+    uchar              buffer[65536];
+    for (size_t n; (n = fread(buffer, 1, sizeof(buffer), pipe)) > 0;) {
+      png.insert(png.end(), buffer, buffer + n);
+    }
+    if (pclose(pipe) != 0 || png.empty()) {
+      return std::nullopt;
+    }
+    cv::Mat image = cv::imdecode(png, cv::ImreadModes::IMREAD_COLOR);
+    if (image.empty()) {
+      return std::nullopt;
+    }
+    return image;
+  }
 
   // | ---------------------- ROS subscribers --------------------- |
 
@@ -71,23 +92,16 @@ private:
       errorgraph_.write_dot(ss);
       graph_dot = ss.str();
     }
-    // load the errorgraph to Graphviz from the string
-    graph_t *g = agmemread(graph_dot.c_str());
 
-    // use Graphviz to generate a PNG image of the graph
-    gvLayout(graphviz_context_.get(), g, "dot");
-    char        *raw_png_data;
-    unsigned int raw_png_data_len;
-    gvRenderData(graphviz_context_.get(), g, "png", &raw_png_data, &raw_png_data_len);
-    gvFreeLayout(graphviz_context_.get(), g);
-    agclose(g);
+    const auto image = renderDot(graph_dot);
+    if (image) {
+      cv::Mat scaled;
+      cv::resize(*image, scaled, {}, image_scale_, image_scale_, cv::INTER_LINEAR);
+      cv::imshow("Errorgraph visualization", scaled);
+    } else {
+      RCLCPP_ERROR_THROTTLE(node_->get_logger(), *node_->get_clock(), 5000, "[ErrorgraphViewer]: could not lay out the graph with the dot program");
+    }
 
-    // wrap the raw PNG data without copying and decode it
-    const cv::Mat raw_data(1, raw_png_data_len, CV_8UC1, raw_png_data);
-    cv::Mat       image = cv::imdecode(raw_data, cv::ImreadModes::IMREAD_COLOR);
-    gvFreeRenderData(raw_png_data);
-    cv::resize(image, image, {}, image_scale_, image_scale_, cv::INTER_LINEAR);
-    cv::imshow("Errorgraph visualization", image);
     const int key = cv::waitKey(10);
     switch (key) {
     case '+':
@@ -130,7 +144,21 @@ ErrorgraphViewer::ErrorgraphViewer() : mrs_lib::Node("errorgraph_viewer"), node_
     return;
   }
 
-  graphviz_context_ = std::unique_ptr<GVC_t, GVC_deleter_t>(gvContext());
+  if (std::system("dot -V > /dev/null 2>&1") != 0) {
+    RCLCPP_ERROR(node_->get_logger(), "[ErrorgraphViewer]: The dot program was not found, install the graphviz package!");
+    rclcpp::shutdown();
+    return;
+  }
+
+  char      dot_file[] = "/tmp/errorgraph_viewer_XXXXXX";
+  const int fd         = mkstemp(dot_file);
+  if (fd < 0) {
+    RCLCPP_ERROR(node_->get_logger(), "[ErrorgraphViewer]: Could not create a temporary file for the dot program!");
+    rclcpp::shutdown();
+    return;
+  }
+  close(fd);
+  dot_file_ = dot_file;
 
   cbkgrp_subs_   = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
   cbkgrp_timers_ = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
@@ -161,12 +189,27 @@ ErrorgraphViewer::ErrorgraphViewer() : mrs_lib::Node("errorgraph_viewer"), node_
 
 //}
 
+/* ~ErrorgraphViewer() //{ */
+
+ErrorgraphViewer::~ErrorgraphViewer() {
+  // stop the timer first, so that it does not write the file again
+  timer_main_.reset();
+  if (!dot_file_.empty()) {
+    std::remove(dot_file_.c_str());
+  }
+}
+
+//}
+
 } // namespace mrs_errorgraph_viewer
 
 int main(int argc, char *argv[]) {
   rclcpp::init(argc, argv);
   auto viewer = std::make_shared<mrs_errorgraph_viewer::ErrorgraphViewer>();
-  rclcpp::spin(viewer->get_node_base_interface());
+  // the constructor shuts down ROS if it fails
+  if (rclcpp::ok()) {
+    rclcpp::spin(viewer->get_node_base_interface());
+  }
   rclcpp::shutdown();
   return 0;
 }

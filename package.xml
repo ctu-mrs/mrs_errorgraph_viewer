@@ -20,7 +20,7 @@
   <depend>mrs_msgs</depend>
   <depend>mrs_lib</depend>
   <depend>libopencv-dev</depend>
-  <depend>graphviz-dev</depend>
+  <exec_depend>graphviz</exec_depend>
 
   <test_depend>ament_cmake_clang_format</test_depend>
   <test_depend>ament_cmake_xmllint</test_depend>
