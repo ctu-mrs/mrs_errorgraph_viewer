@@ -14,6 +14,7 @@
 #include <mrs_lib/node.h>
 #include <mrs_lib/param_loader.h>
 #include <mrs_lib/subscriber_handler.h>
+#include <mrs_lib/timer_handler.h>
 
 #include <mrs_lib/errorgraph/errorgraph.h>
 
@@ -36,6 +37,9 @@ public:
 private:
   rclcpp::Node::SharedPtr node_;
 
+  rclcpp::CallbackGroup::SharedPtr cbkgrp_subs_;
+  rclcpp::CallbackGroup::SharedPtr cbkgrp_timers_;
+
   std::mutex                      errorgraph_mtx_;
   mrs_lib::errorgraph::Errorgraph errorgraph_;
 
@@ -56,14 +60,17 @@ private:
 
   // | ----------------------- main timer ----------------------- |
 
-  rclcpp::TimerBase::SharedPtr timer_main_;
-  void                         timerMain() {
-    std::scoped_lock lck(errorgraph_mtx_);
-
-    // Write the current errorgraph to a string in the dot format
-    std::stringstream ss;
-    errorgraph_.write_dot(ss);
-    const std::string graph_dot = ss.str();
+  // runs in its own thread, so rendering does not block the subscriber
+  std::shared_ptr<mrs_lib::ThreadTimer> timer_main_;
+  void                                  timerMain() {
+    // Write the current errorgraph to a string in the dot format (only this needs the lock)
+    std::string graph_dot;
+    {
+      std::scoped_lock  lck(errorgraph_mtx_);
+      std::stringstream ss;
+      errorgraph_.write_dot(ss);
+      graph_dot = ss.str();
+    }
     // load the errorgraph to Graphviz from the string
     graph_t *g = agmemread(graph_dot.c_str());
 
@@ -125,6 +132,9 @@ ErrorgraphViewer::ErrorgraphViewer() : mrs_lib::Node("errorgraph_viewer"), node_
 
   graphviz_context_ = std::unique_ptr<GVC_t, GVC_deleter_t>(gvContext());
 
+  cbkgrp_subs_   = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  cbkgrp_timers_ = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+
   // | ----------------------- subscribers ---------------------- |
 
   mrs_lib::SubscriberHandlerOptions shopts(node_);
@@ -132,12 +142,16 @@ ErrorgraphViewer::ErrorgraphViewer() : mrs_lib::Node("errorgraph_viewer"), node_
   shopts.threadsafe = true;
   shopts.autostart  = true;
 
+  shopts.subscription_options.callback_group = cbkgrp_subs_;
+
   sh_errorgraph_ = mrs_lib::SubscriberHandler<errorgraph_element_msg_t>(shopts, "~/in/errors", &ErrorgraphViewer::cbkElement, this);
 
   // | ------------------------- timers ------------------------- |
 
-  const auto timer_period = std::chrono::duration<double>(1.0 / main_timer_rate);
-  timer_main_             = node_->create_wall_timer(timer_period, std::bind(&ErrorgraphViewer::timerMain, this));
+  mrs_lib::TimerHandlerOptions timer_opts(node_);
+  timer_opts.callback_group = cbkgrp_timers_;
+
+  timer_main_ = std::make_shared<mrs_lib::ThreadTimer>(timer_opts, rclcpp::Rate(main_timer_rate), std::bind(&ErrorgraphViewer::timerMain, this));
 
   // | --------------------- finish the init -------------------- |
 
