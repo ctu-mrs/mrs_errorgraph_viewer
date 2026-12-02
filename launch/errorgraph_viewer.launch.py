@@ -54,7 +54,7 @@ def generate_launch_description():
         ],
 
         remappings=[
-            ('~/in/errors', 'errors'),
+            ('~/in/errorgraph', 'diagnostics_manager/errorgraph'),
         ],
     ))
 

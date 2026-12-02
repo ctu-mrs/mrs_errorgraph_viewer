@@ -4,7 +4,6 @@
 #include <cstdlib>
 #include <fstream>
 #include <optional>
-#include <sstream>
 #include <vector>
 
 #include <unistd.h>
@@ -20,9 +19,9 @@
 #include <mrs_lib/subscriber_handler.h>
 #include <mrs_lib/timer_handler.h>
 
-#include <mrs_lib/errorgraph/errorgraph.h>
+#include <mrs_msgs/msg/errorgraph.hpp>
 
-#include <mrs_msgs/msg/errorgraph_element.hpp>
+#include <mrs_errorgraph_viewer/errorgraph_dot.h>
 
 //}
 
@@ -32,9 +31,6 @@ namespace mrs_errorgraph_viewer
 /* class ErrorgraphViewer //{ */
 
 class ErrorgraphViewer : public mrs_lib::Node {
-private:
-  using errorgraph_element_msg_t = mrs_msgs::msg::ErrorgraphElement;
-
 public:
   ErrorgraphViewer();
   ~ErrorgraphViewer();
@@ -44,9 +40,6 @@ private:
 
   rclcpp::CallbackGroup::SharedPtr cbkgrp_subs_;
   rclcpp::CallbackGroup::SharedPtr cbkgrp_timers_;
-
-  std::mutex                      errorgraph_mtx_;
-  mrs_lib::errorgraph::Errorgraph errorgraph_;
 
   double image_scale_ = 1.0;
 
@@ -77,23 +70,25 @@ private:
 
   // | ---------------------- ROS subscribers --------------------- |
 
-  mrs_lib::SubscriberHandler<errorgraph_element_msg_t> sh_errorgraph_;
+  // the graph DiagnosticsManager publishes
+  mrs_lib::SubscriberHandler<mrs_msgs::msg::Errorgraph> sh_errorgraph_;
 
   // | ----------------------- main timer ----------------------- |
 
   // runs in its own thread, so rendering does not block the subscriber
   std::shared_ptr<mrs_lib::ThreadTimer> timer_main_;
   void                                  timerMain() {
-    // Write the current errorgraph to a string in the dot format (only this needs the lock)
-    std::string graph_dot;
-    {
-      std::scoped_lock  lck(errorgraph_mtx_);
-      std::stringstream ss;
-      errorgraph_.write_dot(ss);
-      graph_dot = ss.str();
+    if (!sh_errorgraph_.hasMsg()) {
+      RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 5000, "[ErrorgraphViewer]: waiting for the errorgraph from DiagnosticsManager");
+      return;
     }
 
-    const auto image = renderDot(graph_dot);
+    // DiagnosticsManager publishes it at 2 Hz, keep drawing the last one if it stops
+    if ((node_->get_clock()->now() - sh_errorgraph_.lastMsgTime()).seconds() > 3.0) {
+      RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 5000, "[ErrorgraphViewer]: the errorgraph from DiagnosticsManager is not updated");
+    }
+
+    const auto image = renderDot(errorgraph_dot(*sh_errorgraph_.getMsg()));
     if (image) {
       cv::Mat scaled;
       cv::resize(*image, scaled, {}, image_scale_, image_scale_, cv::INTER_LINEAR);
@@ -118,18 +113,12 @@ private:
     }
     image_scale_ = std::clamp(image_scale_, 1e-1, 1e1);
   }
-
-  // | ----------------- error message callback ----------------- |
-  void cbkElement(const errorgraph_element_msg_t::ConstSharedPtr element_msg) {
-    std::scoped_lock lck(errorgraph_mtx_);
-    errorgraph_.add_element_from_msg(*element_msg);
-  }
 };
 //}
 
 /* ErrorgraphViewer() //{ */
 
-ErrorgraphViewer::ErrorgraphViewer() : mrs_lib::Node("errorgraph_viewer"), node_(this_node_ptr()), errorgraph_(node_->get_clock()) {
+ErrorgraphViewer::ErrorgraphViewer() : mrs_lib::Node("errorgraph_viewer"), node_(this_node_ptr()) {
 
   /* load parameters */
   mrs_lib::ParamLoader param_loader(node_, "ErrorgraphViewer");
@@ -172,7 +161,7 @@ ErrorgraphViewer::ErrorgraphViewer() : mrs_lib::Node("errorgraph_viewer"), node_
 
   shopts.subscription_options.callback_group = cbkgrp_subs_;
 
-  sh_errorgraph_ = mrs_lib::SubscriberHandler<errorgraph_element_msg_t>(shopts, "~/in/errors", &ErrorgraphViewer::cbkElement, this);
+  sh_errorgraph_ = mrs_lib::SubscriberHandler<mrs_msgs::msg::Errorgraph>(shopts, "~/in/errorgraph");
 
   // | ------------------------- timers ------------------------- |
 

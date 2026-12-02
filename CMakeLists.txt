@@ -34,6 +34,7 @@ add_executable(errorgraph_viewer
 )
 
 target_link_libraries(errorgraph_viewer
+  errorgraph_dot
   rclcpp::rclcpp
   mrs_lib::mrs_lib
   ${mrs_msgs_TARGETS}
