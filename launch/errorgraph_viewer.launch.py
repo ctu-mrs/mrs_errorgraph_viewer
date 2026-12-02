@@ -29,6 +29,18 @@ def generate_launch_description():
 
     # #} end of uav_name
 
+    # #{ use_sim_time
+
+    use_sim_time = LaunchConfiguration('use_sim_time')
+
+    ld.add_action(DeclareLaunchArgument(
+        'use_sim_time',
+        default_value=os.getenv('USE_SIM_TIME', "false"),
+        description="Should the node subscribe to sim time?",
+    ))
+
+    # #} end of use_sim_time
+
     ld.add_action(Node(
         package=pkg_name,
         executable='errorgraph_viewer',
@@ -38,6 +50,7 @@ def generate_launch_description():
 
         parameters=[
             {'config': this_pkg_path + '/config/errorgraph_viewer.yaml'},
+            {'use_sim_time': use_sim_time},
         ],
 
         remappings=[
