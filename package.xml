@@ -9,9 +9,10 @@
   </description>
 
   <maintainer email="vrbamato@fel.cvut.cz">Matouš Vrba</maintainer>
-  <author email="vrbamato@fel.cvut.cz">Matouš Vrba</author>
 
   <license>MIT</license>
+
+  <author email="vrbamato@fel.cvut.cz">Matouš Vrba</author>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 
@@ -20,6 +21,9 @@
   <depend>mrs_lib</depend>
   <depend>libopencv-dev</depend>
   <depend>graphviz-dev</depend>
+
+  <test_depend>ament_cmake_clang_format</test_depend>
+  <test_depend>ament_cmake_xmllint</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>
