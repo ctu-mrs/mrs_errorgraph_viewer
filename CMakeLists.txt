@@ -14,12 +14,27 @@ find_package(mrs_msgs REQUIRED)
 find_package(mrs_lib REQUIRED)
 find_package(OpenCV REQUIRED)
 
+## Library
+add_library(errorgraph_dot STATIC
+  src/errorgraph_dot.cpp
+)
+
+target_include_directories(errorgraph_dot PUBLIC
+  ${PROJECT_SOURCE_DIR}/include
+)
+
+target_link_libraries(errorgraph_dot
+  rclcpp::rclcpp
+  ${mrs_msgs_TARGETS}
+)
+
 ## Executable
 add_executable(errorgraph_viewer
   src/errorgraph_viewer.cpp
 )
 
 target_link_libraries(errorgraph_viewer
+  errorgraph_dot
   rclcpp::rclcpp
   mrs_lib::mrs_lib
   ${mrs_msgs_TARGETS}
@@ -50,6 +65,10 @@ if(ENABLE_TESTS)
     find_package(ament_cmake_xmllint REQUIRED)
     ament_xmllint()
   endif()
+
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_errorgraph_dot test/errorgraph_dot/test.cpp)
+  target_link_libraries(test_errorgraph_dot errorgraph_dot)
 
 endif()
 
